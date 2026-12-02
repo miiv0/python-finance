@@ -54,6 +54,12 @@ def twice_monthly_days(group, full_start, full_end, full_months):
         return None
     return round(r0.median()), round(r1.median())
 
+def business_month_end(ts):
+    d = ts.replace(day=ts.days_in_month)
+    while d.weekday() >= 5:
+        d = d - pd.Timedelta(days=1)
+    return d
+
 def detect(history):
     found = []
     full_start, full_end, full_months = full_month_window(history)
@@ -90,6 +96,17 @@ def detect(history):
                 "cadence": "biweekly",
                 "day": 0,
                 "amount": amount,
+            })
+            continue
+        is_payroll = kind == "income" and group["Category"].iloc[0] == "Income"
+        if is_payroll and 27 <= med_gap <= 34 and all(d == business_month_end(d) for d in group["PostedDate"]):
+            found.append({
+                "description": description,
+                "kind": kind,
+                "cadence": "monthly",
+                "day": 31,
+                "amount": amount,
+                "last_business_day": True,
             })
             continue
         days = group["PostedDate"].dt.day
