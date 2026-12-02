@@ -25,11 +25,52 @@ def group_stats(group):
     amount = amounts.tail(6).median() if cv < 0.03 else recent.mean()
     return gaps, med_gap, cv, amount
 
+def full_month_window(history):
+    first, last = history.first_date, history.last_date
+    if first.day == 1:
+        start = first
+    else:
+        start = first.replace(day=1) + pd.DateOffset(months=1)
+    if (last + pd.Timedelta(days=1)).day == 1:
+        end = last
+    else:
+        end = last.replace(day=1) - pd.Timedelta(days=1)
+    months = max(0, (end.year - start.year) * 12 + end.month - start.month + 1)
+    return start, end, months
+
+def twice_monthly_days(group, full_start, full_end, full_months):
+    dates = group["PostedDate"]
+    in_full = group[(dates >= full_start) & (dates <= full_end)]
+    month = in_full["PostedDate"].dt.to_period("M")
+    size = in_full.groupby(month)["PostedDate"].transform("size")
+    two = in_full[size == 2]
+    two_month = two["PostedDate"].dt.to_period("M")
+    if full_months < 2 or month.nunique() < 2 or two_month.nunique() < 0.8 * full_months:
+        return None
+    rank = two.groupby(two_month).cumcount()
+    days = two["PostedDate"].dt.day
+    r0, r1 = days[rank == 0], days[rank == 1]
+    if r0.std(ddof=0) > 2.5 or r1.std(ddof=0) > 2.5:
+        return None
+    return round(r0.median()), round(r1.median())
+
 def detect(history):
     found = []
+    full_start, full_end, full_months = full_month_window(history)
     for description, kind, group in find_candidates(history):
         gaps, med_gap, cv, amount = group_stats(group)
         if cv > 0.40:
+            continue
+        twice = twice_monthly_days(group, full_start, full_end, full_months)
+        if twice:
+            for day in twice:
+                found.append({
+                    "description": description,
+                    "kind": kind,
+                    "cadence": "monthly",
+                    "day": day,
+                    "amount": amount,
+                })
             continue
         share7 = ((gaps - 7).abs() <= 1).mean()
         share14 = ((gaps - 14).abs() <= 1).mean()
