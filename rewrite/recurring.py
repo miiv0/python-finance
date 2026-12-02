@@ -2,6 +2,51 @@ import pandas as pd
 from dataclasses import dataclass
 import math
 
+PERIOD_DAYS = {"weekly": 7, "biweekly": 14, "monthly": 30}
+KIND_ORDER = {"income": 0, "bill": 1}
+CADENCE_ORDER = {"weekly": 0, "biweekly": 1, "monthly": 2}
+
+@dataclass
+class RecurringItem:
+    key: str
+    description: str
+    category: str
+    channel: str
+    kind: str
+    cadence: str
+    period_days: int
+    day_of_month: int
+    last_seen: pd.Timestamp
+    amount: float
+    amount_cv: float
+    occurrences: int
+    last_business_day: bool = False
+
+    @property
+    def is_payday(self):
+        return self.kind == "income" and self.category == "Income"
+
+    @property
+    def level_cv(self):
+        return 0 if self.amount_cv < 0.03 else self.amount_cv / math.sqrt(min(self.occurrences, 26))
+
+    @property
+    def monthly_amount(self):
+        return self.amount if self.cadence == "monthly" else self.amount * 30.4 / self.period_days
+
+def add(found, history, group, key, kind, cadence, day, amount, cv, needed, last_business_day=False):
+    period = PERIOD_DAYS[cadence]
+    last = group.iloc[-1]
+    last_seen = last["PostedDate"]
+    if len(group) < needed:
+        return
+    if (history.last_date - last_seen).days > 1.5 * period + 3:
+        return
+    found.append(RecurringItem(
+        key, last["Description"], last["Category"], last["Channel"], kind, cadence,
+        period, day, last_seen, float(amount), float(cv), len(group), last_business_day,
+    ))
+
 def find_candidates(history):
     rows = history.rows
     rows = rows[rows["Account"] == "CHK"]
@@ -71,70 +116,22 @@ def detect(history):
             continue
         twice = twice_monthly_days(group, full_start, full_end, full_months)
         if twice:
-            for day in twice:
-                found.append({
-                    "description": description,
-                    "kind": kind,
-                    "cadence": "monthly",
-                    "day": day,
-                    "amount": amount,
-                })
+            for rank, day in enumerate(twice):
+                add(found, history, group, f"{description}#{rank}", kind, "monthly", day, amount, cv, needed=6)
             continue
         share7 = ((gaps - 7).abs() <= 1).mean()
         share14 = ((gaps - 14).abs() <= 1).mean()
         if 6 <= med_gap <= 8 and share7 >= 0.75:
-            found.append({
-                "description": description,
-                "kind": kind,
-                "cadence": "weekly",
-                "day": 0,
-                "amount": amount,
-            })
+            add(found, history, group, description, kind, "weekly", 0, amount, cv, needed=6)
             continue
         if 13 <= med_gap <= 15 and share14 >= 0.75:
-            found.append({
-                "description": description,
-                "kind": kind,
-                "cadence": "biweekly",
-                "day": 0,
-                "amount": amount,
-            })
+            add(found, history, group, description, kind, "biweekly", 0, amount, cv, needed=4)
             continue
         is_payroll = kind == "income" and group["Category"].iloc[0] == "Income"
         if is_payroll and 27 <= med_gap <= 34 and all(d == business_month_end(d) for d in group["PostedDate"]):
-            found.append({
-                "description": description,
-                "kind": kind,
-                "cadence": "monthly",
-                "day": 31,
-                "amount": amount,
-                "last_business_day": True,
-            })
+            add(found, history, group, description, kind, "monthly", 31, amount, cv, needed=3, last_business_day=True)
             continue
         days = group["PostedDate"].dt.day
         if 27 <= med_gap <= 34 and days.std(ddof=0) <= 2.5:
-            found.append({
-                "description": description,
-                "kind": kind,
-                "cadence": "monthly",
-                "day": round(days.median()),
-                "amount": amount,
-            })
-    return found
-
-@dataclass
-class RecurringItem:
-    key: str
-    description: str
-    category: str
-    channel: str
-    kind: str
-    cadence: str
-    period_days: int
-    day_of_month: int
-    last_seen: pd.Timestamp
-    amount: float
-    amount_cv: float
-    occurrences: int
-    last_business_day: bool = False
-    
+            add(found, history, group, description, kind, "monthly", round(days.median()), amount, cv, needed=3)
+    return sorted(found, key=lambda i: (KIND_ORDER[i.kind], CADENCE_ORDER[i.cadence], i.day_of_month))
