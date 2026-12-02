@@ -33,6 +33,7 @@ class MemberProfile:
     notes: str = ""
 
 
+
 MEMBER_COLUMNS = {
     "MemberID": "member_id",
     "Name": "name",

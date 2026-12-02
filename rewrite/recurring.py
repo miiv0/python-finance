@@ -1,4 +1,6 @@
 import pandas as pd
+from dataclasses import dataclass
+import math
 
 def find_candidates(history):
     rows = history.rows
@@ -119,3 +121,20 @@ def detect(history):
                 "amount": amount,
             })
     return found
+
+@dataclass
+class RecurringItem:
+    key: str
+    description: str
+    category: str
+    channel: str
+    kind: str
+    cadence: str
+    period_days: int
+    day_of_month: int
+    last_seen: pd.Timestamp
+    amount: float
+    amount_cv: float
+    occurrences: int
+    last_business_day: bool = False
+    
