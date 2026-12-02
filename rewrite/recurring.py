@@ -34,6 +34,24 @@ class RecurringItem:
     def monthly_amount(self):
         return self.amount if self.cadence == "monthly" else self.amount * 30.4 / self.period_days
 
+@dataclass
+class FutureEvent:
+    day: int
+    date: pd.Timestamp
+    key: str
+    description: str
+    category: str
+    channel: str
+    amount: float
+    amount_cv: float
+    kind: str
+    source: str
+    principal_change: float = 0
+
+    @property
+    def is_payday(self):
+        return self.kind == "income" and self.category == "Income"
+
 def add(found, history, group, key, kind, cadence, day, amount, cv, needed, last_business_day=False):
     period = PERIOD_DAYS[cadence]
     last = group.iloc[-1]
@@ -135,3 +153,35 @@ def detect(history):
         if 27 <= med_gap <= 34 and days.std(ddof=0) <= 2.5:
             add(found, history, group, description, kind, "monthly", round(days.median()), amount, cv, needed=3)
     return sorted(found, key=lambda i: (KIND_ORDER[i.kind], CADENCE_ORDER[i.cadence], i.day_of_month))
+
+def make(item, date, origin):
+    return FutureEvent(
+        (date - origin).days - 1, date, f"{item.key}@{date:%Y-%m-%d}", item.description,
+        item.category, item.channel, item.amount, item.amount_cv, item.kind, "recurring",
+    )
+
+def project(items, origin, horizon):
+    first = origin + pd.Timedelta(days=1)
+    last = origin + pd.Timedelta(days=horizon)
+    events = []
+    for item in items:
+        if item.cadence == "monthly":
+            for m in pd.period_range(first, last + pd.DateOffset(months=1), freq="M"):
+                if item.last_business_day:
+                    date = business_month_end(m.to_timestamp())
+                else:
+                    date = pd.Timestamp(m.year, m.month, min(item.day_of_month, m.days_in_month))
+                if item.is_payday:
+                    while date.weekday() >= 5:
+                        date = date - pd.Timedelta(days=1)
+                if first <= date <= last:
+                    events.append(make(item, date, origin))
+        else:
+            step = pd.Timedelta(days=item.period_days)
+            k = math.ceil((first - item.last_seen).days / item.period_days)
+            date = item.last_seen + k * step
+            while date <= last:
+                if date >= first:
+                    events.append(make(item, date, origin))
+                date = date + step
+    return sorted(events, key=lambda e: (e.day, -e.amount))
