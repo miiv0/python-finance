@@ -1,6 +1,11 @@
+import numpy as np
+
 from everyday import average_daily_spend, build_everyday
+from forecast import BootstrapForecaster, sample_member
 from ledger import load_histories
 from recurring import detect, project
+
+forecaster = BootstrapForecaster()
 
 for h in load_histories("data/members_ledger.xlsx"):
     items = detect(h)
@@ -20,4 +25,13 @@ for h in load_histories("data/members_ledger.xlsx"):
         f"trailing90={series.trailing_mean(90):.2f}",
         f"ads={average_daily_spend(h):.2f}",
         {k: round(v, 3) for k, v in top},
+    )
+    ctx, paths = sample_member(h, h.last_date, forecaster)
+    totals = paths.sum(axis=1)
+    p10, p50, p90 = np.percentile(totals, [10, 50, 90])
+    print(
+        f"{h.member_id}: forecast paths={paths.shape[0]} days={paths.shape[1]}",
+        f"start={ctx.start_balance:.2f}",
+        f"daily_mean={paths.mean():.2f}",
+        f"90d_spend p10={p10:.0f} p50={p50:.0f} p90={p90:.0f}",
     )
