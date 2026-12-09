@@ -1,5 +1,6 @@
 import numpy as np
 
+from baseline import build_baseline
 from everyday import average_daily_spend, build_everyday
 from forecast import BootstrapForecaster, sample_member
 from ledger import load_histories
@@ -34,4 +35,14 @@ for h in load_histories("data/members_ledger.xlsx"):
         f"start={ctx.start_balance:.2f}",
         f"daily_mean={paths.mean():.2f}",
         f"90d_spend p10={p10:.0f} p50={p50:.0f} p90={p90:.0f}",
+    )
+    base = build_baseline(h, h.last_date, forecaster)
+    r = base.result
+    q10, q50, q90 = np.percentile(r.paths, [10, 50, 90], axis=0)
+    print(
+        f"{h.member_id}: replay day90 q10={q10[-1]:.0f} q50={q50[-1]:.0f} q90={q90[-1]:.0f}",
+        f"lowest_q50={q50.min():.0f}",
+        f"p_overdraft={(r.paths < 0).any(axis=1).mean():.3f}",
+        f"fees={r.fee_count.mean():.2f} (${r.fee_dollars.mean():.2f})",
+        f"card_declined=${r.card_declined.mean():.2f}",
     )

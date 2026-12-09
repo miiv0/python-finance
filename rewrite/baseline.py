@@ -1,0 +1,116 @@
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+
+from everyday import EverydaySeries
+from forecast import build_context, stable_seed
+from ledger import MemberHistory
+from recurring import FutureEvent, RecurringItem
+from replay import Behaviour, ProductRules, ReplayInput, ReplayResult, run
+from settings import HEALTHY_BALANCE, HORIZON, PATHS, RESIDUAL_LOOKBACK_DAYS, SEED
+
+
+@dataclass
+class Baseline:
+    history: MemberHistory
+    origin: pd.Timestamp
+    horizon: int
+    forecaster: str
+    forecaster_version: str
+    seed: int
+    start_balance: float
+    start_savings: float
+    ads: float
+    recurring: list[RecurringItem]
+    events: list[FutureEvent]
+    series: EverydaySeries
+    everyday: np.ndarray
+    card_fractions: list
+    alert_u: np.ndarray
+    lever_u: np.ndarray
+    event_z: np.ndarray
+    event_key_index: dict
+    item_level: np.ndarray
+    item_index: dict
+    rules: ProductRules
+    behaviour: Behaviour
+    result: ReplayResult | None = None
+
+    @property
+    def profile(self):
+        return self.history.profile
+
+    @property
+    def paths(self):
+        return len(self.everyday)
+
+    def date_at(self, day):
+        return self.origin + pd.Timedelta(days=day + 1)
+
+    def replay_input(self, **changes):
+        fields = dict(
+            start_balance=self.start_balance, start_savings=self.start_savings, events=self.events,
+            horizon=self.horizon, everyday=self.everyday, alert_u=self.alert_u, lever_u=self.lever_u,
+            event_z=self.event_z, event_key_index=self.event_key_index, rules=self.rules,
+            behaviour=self.behaviour, item_level=self.item_level, item_index=self.item_index,
+            card_fractions=self.card_fractions,
+        )
+        fields.update(changes)
+        return ReplayInput(**fields)
+
+
+def checking_eod(history, date):
+    i = (date - history.first_date).days
+    i = min(max(i, 0), len(history.chk) - 1)
+    return float(history.chk.iloc[i])
+
+
+def ticket_days(history, recurring, origin):
+    names = {item.description for item in recurring}
+    rows = history.rows
+    start = origin - pd.Timedelta(days=RESIDUAL_LOOKBACK_DAYS - 1)
+    cards = rows[
+        (rows["Account"] == "CHK") & (rows["Amount"] < 0) & (rows["Channel"] == "Card")
+        & ~rows["Description"].isin(names) & (rows["PostedDate"] >= start)
+    ]
+    days = []
+    for date, group in cards.groupby("PostedDate"):
+        if checking_eod(history, date - pd.Timedelta(days=1)) < HEALTHY_BALANCE:
+            continue
+        amounts = -group["Amount"].to_numpy()
+        days.append(tuple(amounts / amounts.sum()))
+    return days or [(1.0,)]
+
+
+def build_baseline(member, origin, forecaster, horizon=HORIZON, paths=PATHS, seed=SEED):
+    ctx = build_context(member, origin, horizon)
+    h, recurring, events = ctx.history, ctx.recurring, ctx.events
+    origin_text = f"{origin:%Y-%m-%d}"
+
+    rng = np.random.default_rng(stable_seed(seed, member.member_id, origin_text, forecaster.name))
+    everyday = forecaster.sample_paths(ctx, horizon, paths, rng)
+    alert_u = rng.random((paths, horizon))
+    lever_u = rng.random(paths)
+    event_key_index = {e.key: i for i, e in enumerate(events)}
+    event_z = rng.standard_normal((paths, len(events)))
+    level_cv = np.array([item.level_cv for item in recurring])
+    item_level = np.exp(level_cv * rng.standard_normal((paths, len(recurring))) - level_cv ** 2 / 2)
+    item_index = {item.key: i for i, item in enumerate(recurring)}
+
+    tickets = ticket_days(h, recurring, origin)
+    ticket_rng = np.random.default_rng(stable_seed(seed, member.member_id, origin_text, "tickets-v1"))
+    picks = ticket_rng.integers(len(tickets), size=(paths, horizon))
+    card_fractions = [[tickets[i] for i in row] for row in picks]
+
+    baseline = Baseline(
+        history=h, origin=origin, horizon=horizon, forecaster=forecaster.name,
+        forecaster_version=forecaster.version, seed=seed, start_balance=ctx.start_balance,
+        start_savings=float(h.sav.iloc[-1]), ads=ctx.average_daily_spend, recurring=recurring,
+        events=events, series=ctx.series, everyday=everyday, card_fractions=card_fractions,
+        alert_u=alert_u, lever_u=lever_u, event_z=event_z, event_key_index=event_key_index,
+        item_level=item_level, item_index=item_index, rules=ProductRules.from_profile(h.profile),
+        behaviour=Behaviour(),
+    )
+    baseline.result = run(baseline.replay_input())
+    return baseline
