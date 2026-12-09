@@ -1,4 +1,5 @@
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -51,7 +52,7 @@ class ReplayInput:
     behaviour: Behaviour
     item_level: np.ndarray | None = None
     item_index: dict | None = None
-    card_fractions: list | None = None
+    card_fractions: Sequence | None = None
 
 
 @dataclass
@@ -74,10 +75,10 @@ class ReplayResult:
 
 
 def money(value):
-    return round(value, 2)
+    return round(value * 100) / 100
 
 
-def draw(event, p, inp):
+def draw(event, z_row, level_row, inp):
     k = inp.event_key_index.get(event.key)
     if event.amount_cv < 0.03 or k is None:
         return event.amount
@@ -85,9 +86,9 @@ def draw(event, p, inp):
     sigma = math.sqrt(math.log(1 + cv * cv))
     level = 1.0
     item_key = event.key.split("@")[0]
-    if inp.item_level is not None and inp.item_index is not None and item_key in inp.item_index:
-        level = inp.item_level[p][inp.item_index[item_key]]
-    return event.amount * level * math.exp(sigma * inp.event_z[p][k] - sigma * sigma / 2)
+    if level_row is not None and inp.item_index is not None and item_key in inp.item_index:
+        level = level_row[inp.item_index[item_key]]
+    return event.amount * level * math.exp(sigma * z_row[k] - sigma * sigma / 2)
 
 
 def validate(inp):
@@ -125,9 +126,13 @@ def run(inp):
     r, bh = inp.rules, inp.behaviour
 
     for p in range(n_paths):
-        bal, sav, principal, cut_left, cut_days = inp.start_balance, inp.start_savings, 0.0, 0.0, 0
+        bal, sav, principal, cut_left, cut_days = float(inp.start_balance), float(inp.start_savings), 0.0, 0.0, 0
         pending = {}
         factor = bh.spend_factor_if_adhering if inp.lever_u[p] < bh.adherence else 1.0
+        spend_row = inp.everyday[p].tolist()
+        alert_row = inp.alert_u[p].tolist()
+        z_row = inp.event_z[p].tolist()
+        level_row = inp.item_level[p].tolist() if inp.item_level is not None else None
         bal_row, sav_row, principal_row, unpaid_row = [], [], [], []
         fee_count = fee_dollars = bill_declines = card_declined = savings_pulled = 0.0
 
@@ -135,7 +140,7 @@ def run(inp):
             fees_today = 0
             due = [x for x in pending.values() if x[2] < 3 and x[0].channel != "Card"]
             for e in by_day[d]:
-                amt = money(draw(e, p, inp))
+                amt = money(draw(e, z_row, level_row, inp))
                 if amt >= 0:
                     if e.category == "Transfer":
                         if sav + EPS < amt:
@@ -185,7 +190,7 @@ def run(inp):
                 elif e.category != "Transfer":
                     pending[e.key] = (e, amount, attempts + 1)
 
-            spend = max(0.0, inp.everyday[p][d] * factor)
+            spend = max(0.0, spend_row[d] * factor)
             if cut_days > 0:
                 cut = min(spend, cut_left / cut_days)
                 spend -= cut
@@ -201,7 +206,7 @@ def run(inp):
                 allocated += amount
                 pay(amount, True, False)
 
-            if bh.alert_threshold is not None and bal < bh.alert_threshold and cut_days == 0 and inp.alert_u[p][d] < bh.alert_response_rate:
+            if bh.alert_threshold is not None and bal < bh.alert_threshold and cut_days == 0 and alert_row[d] < bh.alert_response_rate:
                 cut_left, cut_days = bh.alert_cut, bh.alert_days
 
             bal_row.append(bal)

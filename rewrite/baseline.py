@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+import hashlib
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -27,7 +28,7 @@ class Baseline:
     events: list[FutureEvent]
     series: EverydaySeries
     everyday: np.ndarray
-    card_fractions: list
+    card_fractions: tuple
     alert_u: np.ndarray
     lever_u: np.ndarray
     event_z: np.ndarray
@@ -38,6 +39,7 @@ class Baseline:
     behaviour: Behaviour
     result: ReplayResult
     summary: SlackSummary
+    frozen_hash: str = ""
 
     @property
     def profile(self):
@@ -51,15 +53,26 @@ class Baseline:
         return self.origin + pd.Timedelta(days=day + 1)
 
     def replay_input(self, **changes):
-        fields = dict(
-            start_balance=self.start_balance, start_savings=self.start_savings, events=self.events,
-            horizon=self.horizon, everyday=self.everyday, alert_u=self.alert_u, lever_u=self.lever_u,
-            event_z=self.event_z, event_key_index=self.event_key_index, rules=self.rules,
-            behaviour=self.behaviour, item_level=self.item_level, item_index=self.item_index,
-            card_fractions=self.card_fractions,
+        base = ReplayInput(
+            self.start_balance, self.start_savings, self.events, self.horizon, self.everyday,
+            self.alert_u, self.lever_u, self.event_z, self.event_key_index, self.rules,
+            self.behaviour, self.item_level, self.item_index, self.card_fractions,
         )
-        fields.update(changes)
-        return ReplayInput(**fields)
+        return replace(base, **changes)
+
+    def compute_hash(self):
+        h = hashlib.sha256()
+        for arr in (self.everyday, self.alert_u, self.lever_u, self.event_z, self.item_level):
+            h.update(np.ascontiguousarray(arr).tobytes())
+        h.update(str(hash(self.card_fractions)).encode())
+        meta = (
+            self.origin, self.horizon, self.forecaster, self.forecaster_version, self.seed,
+            self.start_balance, self.start_savings, self.ads, self.events, self.rules, self.behaviour,
+            self.profile, self.recurring, sorted(self.series.category_share.items()),
+            sorted(self.event_key_index.items()), sorted(self.item_index.items()),
+        )
+        h.update(repr(meta).encode())
+        return h.hexdigest()[:16]
 
 
 def checking_eod(history, date):
@@ -103,7 +116,7 @@ def build_baseline(member, origin, forecaster, horizon=HORIZON, paths=PATHS, see
     tickets = ticket_days(h, recurring, origin)
     ticket_rng = np.random.default_rng(stable_seed(seed, member.member_id, origin_text, "tickets-v1"))
     picks = ticket_rng.integers(len(tickets), size=(paths, horizon))
-    card_fractions = [[tickets[i] for i in row] for row in picks]
+    card_fractions = tuple(tuple(tickets[i] for i in row) for row in picks)
 
     start_savings = float(h.sav.iloc[-1])
     rules = ProductRules.from_profile(h.profile)
@@ -112,7 +125,7 @@ def build_baseline(member, origin, forecaster, horizon=HORIZON, paths=PATHS, see
         ctx.start_balance, start_savings, events, horizon, everyday, alert_u, lever_u,
         event_z, event_key_index, rules, behaviour, item_level, item_index, card_fractions,
     ))
-    return Baseline(
+    baseline = Baseline(
         history=h, origin=origin, horizon=horizon, forecaster=forecaster.name,
         forecaster_version=forecaster.version, seed=seed, start_balance=ctx.start_balance,
         start_savings=start_savings, ads=ctx.average_daily_spend, recurring=recurring,
@@ -121,6 +134,8 @@ def build_baseline(member, origin, forecaster, horizon=HORIZON, paths=PATHS, see
         item_level=item_level, item_index=item_index, rules=rules, behaviour=behaviour,
         result=result, summary=summarize(result, ctx.average_daily_spend),
     )
+    baseline.frozen_hash = baseline.compute_hash()
+    return baseline
 
 
 def explain_dip(baseline):

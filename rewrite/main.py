@@ -1,9 +1,10 @@
 import numpy as np
 
-from baseline import build_baseline, explain_dip
+from baseline import explain_dip
 from everyday import average_daily_spend, build_everyday
 from forecast import BootstrapForecaster, sample_member
 from ledger import load_histories
+from pipeline import run_member
 from recurring import detect, project
 
 forecaster = BootstrapForecaster()
@@ -36,7 +37,8 @@ for h in load_histories("data/members_ledger.xlsx"):
         f"daily_mean={paths.mean():.2f}",
         f"90d_spend p10={p10:.0f} p50={p50:.0f} p90={p90:.0f}",
     )
-    base = build_baseline(h, h.last_date, forecaster)
+    run = run_member(h, forecaster, h.last_date)
+    base = run.baseline
     s = base.summary
     slack = " / ".join(f"{v:.1f}" for v in s.headline.values())
     print(
@@ -48,3 +50,17 @@ for h in load_histories("data/members_ledger.xlsx"):
         f"unpaid_at_horizon=${s.exp_unpaid_bills:.0f}",
     )
     print("  ", explain_dip(base))
+    plan = run.plan
+    print("   decision:", plan.status)
+    print("   waterfall:", plan.waterfall())
+    print("   member:", plan.member_sentence())
+    for res in run.singles:
+        lever = res.levers[0]
+        delta = res.summary.lowest_true_slack - run.base_result.summary.lowest_true_slack
+        gate = next((("PASS " if ok else "FAIL ") + why for _, ok, why in res.state.gates), "")
+        print(
+            f"     {lever.id:18} {lever.tier.name:9} {lever.method.value:7}",
+            f"slack={res.summary.lowest_true_slack:6.1f} ({delta:+.1f})",
+            f"fees=${res.summary.exp_fee_dollars:.0f} declines={res.summary.exp_bill_declines:.1f}",
+            gate,
+        )
