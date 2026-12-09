@@ -1,6 +1,6 @@
 import numpy as np
 
-from baseline import build_baseline
+from baseline import build_baseline, explain_dip
 from everyday import average_daily_spend, build_everyday
 from forecast import BootstrapForecaster, sample_member
 from ledger import load_histories
@@ -37,12 +37,14 @@ for h in load_histories("data/members_ledger.xlsx"):
         f"90d_spend p10={p10:.0f} p50={p50:.0f} p90={p90:.0f}",
     )
     base = build_baseline(h, h.last_date, forecaster)
-    r = base.result
-    q10, q50, q90 = np.percentile(r.paths, [10, 50, 90], axis=0)
+    s = base.summary
+    slack = " / ".join(f"{v:.1f}" for v in s.headline.values())
     print(
-        f"{h.member_id}: replay day90 q10={q10[-1]:.0f} q50={q50[-1]:.0f} q90={q90[-1]:.0f}",
-        f"lowest_q50={q50.min():.0f}",
-        f"p_overdraft={(r.paths < 0).any(axis=1).mean():.3f}",
-        f"fees={r.fee_count.mean():.2f} (${r.fee_dollars.mean():.2f})",
-        f"card_declined=${r.card_declined.mean():.2f}",
+        f"{h.member_id}: slack 30/60/90 = {slack} days",
+        f"lowest_true_slack={s.lowest_true_slack:.1f} (p10 {s.lowest_true_slack_p10:.1f})",
+        f"risk_days={s.risk_days}",
+        f"p_overdraft={s.p_overdraft:.0%}",
+        f"fees=${s.exp_fee_dollars:.0f}",
+        f"unpaid_at_horizon=${s.exp_unpaid_bills:.0f}",
     )
+    print("  ", explain_dip(base))

@@ -9,6 +9,7 @@ from ledger import MemberHistory
 from recurring import FutureEvent, RecurringItem
 from replay import Behaviour, ProductRules, ReplayInput, ReplayResult, run
 from settings import HEALTHY_BALANCE, HORIZON, PATHS, RESIDUAL_LOOKBACK_DAYS, SEED
+from slack import SlackSummary, summarize
 
 
 @dataclass
@@ -35,7 +36,8 @@ class Baseline:
     item_index: dict
     rules: ProductRules
     behaviour: Behaviour
-    result: ReplayResult | None = None
+    result: ReplayResult
+    summary: SlackSummary
 
     @property
     def profile(self):
@@ -103,14 +105,37 @@ def build_baseline(member, origin, forecaster, horizon=HORIZON, paths=PATHS, see
     picks = ticket_rng.integers(len(tickets), size=(paths, horizon))
     card_fractions = [[tickets[i] for i in row] for row in picks]
 
-    baseline = Baseline(
+    start_savings = float(h.sav.iloc[-1])
+    rules = ProductRules.from_profile(h.profile)
+    behaviour = Behaviour()
+    result = run(ReplayInput(
+        ctx.start_balance, start_savings, events, horizon, everyday, alert_u, lever_u,
+        event_z, event_key_index, rules, behaviour, item_level, item_index, card_fractions,
+    ))
+    return Baseline(
         history=h, origin=origin, horizon=horizon, forecaster=forecaster.name,
         forecaster_version=forecaster.version, seed=seed, start_balance=ctx.start_balance,
-        start_savings=float(h.sav.iloc[-1]), ads=ctx.average_daily_spend, recurring=recurring,
+        start_savings=start_savings, ads=ctx.average_daily_spend, recurring=recurring,
         events=events, series=ctx.series, everyday=everyday, card_fractions=card_fractions,
         alert_u=alert_u, lever_u=lever_u, event_z=event_z, event_key_index=event_key_index,
-        item_level=item_level, item_index=item_index, rules=ProductRules.from_profile(h.profile),
-        behaviour=Behaviour(),
+        item_level=item_level, item_index=item_index, rules=rules, behaviour=behaviour,
+        result=result, summary=summarize(result, ctx.average_daily_spend),
     )
-    baseline.result = run(baseline.replay_input())
-    return baseline
+
+
+def explain_dip(baseline):
+    s = baseline.summary
+    low = s.lowest_q50_day
+    bills = [
+        f"{e.category.lower()} ${-e.amount:,.0f} on {e.date:%b %d}"
+        for e in baseline.events
+        if low - 6 <= e.day <= low and e.amount < 0
+    ]
+    next_pay = next((e for e in baseline.events if e.day > low and e.is_payday), None)
+    recover = f" Payday on {next_pay.date:%b %d} brings it back." if next_pay else ""
+    pulls = ", ".join(bills) if bills else "everyday spending"
+    return (
+        f"Your balance is likely lowest on {baseline.date_at(low):%b %d} "
+        f"(about ${s.q50[low]:,.0f}, {s.lowest_q50_slack:.1f} days of spending). "
+        f"What pulls it down: {pulls}.{recover}"
+    )
